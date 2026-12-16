@@ -31,6 +31,7 @@ impl IniParser<'_> {
             file_size_bytes,
             last_byte_in_section,
             value_range,
+            missing_final_newline,
         } = {
             let mut buffer = std::io::BufReader::new(&mut *source);
             self.value_byte_range(&mut buffer, section, key)?
@@ -38,14 +39,19 @@ impl IniParser<'_> {
         // If the value wasn't found, we'll be adding it to the end of the section, or the end of
         // the file. We'll also need to add the key and section.
         let value_range = value_range.unwrap_or_else(|| {
-            if let Some(position) = last_byte_in_section {
+            let position = if let Some(position) = last_byte_in_section {
                 value = format!("{key}={value}\n");
-                position..position
+                position
             } else {
                 let section = section.map(|s| format!("[{s}]\n")).unwrap_or_default();
                 value = format!("{section}{key}={value}\n");
-                file_size_bytes..file_size_bytes
+                file_size_bytes
+            };
+            // Appending after a last line that has no line break would join the two lines.
+            if missing_final_newline && position == file_size_bytes {
+                value.insert(0, '\n');
             }
+            position..position
         });
 
         source.rewind()?;
@@ -129,6 +135,7 @@ impl IniParser<'_> {
             file_size_bytes,
             last_byte_in_section,
             value_range,
+            missing_final_newline,
         } = {
             let mut buffer = tokio::io::BufReader::new(&mut *source);
             self.value_byte_range_async(&mut buffer, section, key)
@@ -137,14 +144,19 @@ impl IniParser<'_> {
         // If the value wasn't found, we'll be adding it to the end of the section, or the end of
         // the file. We'll also need to add the key and section.
         let value_range = value_range.unwrap_or_else(|| {
-            if let Some(position) = last_byte_in_section {
+            let position = if let Some(position) = last_byte_in_section {
                 value = format!("{key}={value}\n");
-                position..position
+                position
             } else {
                 let section = section.map(|s| format!("[{s}]\n")).unwrap_or_default();
                 value = format!("{section}{key}={value}\n");
-                file_size_bytes..file_size_bytes
+                file_size_bytes
+            };
+            // Appending after a last line that has no line break would join the two lines.
+            if missing_final_newline && position == file_size_bytes {
+                value.insert(0, '\n');
             }
+            position..position
         });
 
         source.rewind().await?;
@@ -236,6 +248,7 @@ impl IniParser<'_> {
         let mut next_line = String::new();
         let mut last_value_candidate = None;
         let mut bytes_processed = 0;
+        let mut missing_final_newline = false;
         if in_section {
             last_in_section = Some(bytes_processed);
         }
@@ -261,6 +274,7 @@ impl IniParser<'_> {
                     next_line.clear();
                 }
             }
+            missing_final_newline = !line.ends_with('\n');
             if let Some(this_section) = try_section_from_line(&line) {
                 if let Some(section) = section {
                     in_section = section == this_section;
@@ -283,6 +297,8 @@ impl IniParser<'_> {
                         file_size_bytes: bytes_processed,
                         last_byte_in_section: last_in_section,
                         value_range: last_value_candidate,
+                        // The value was found, so nothing is appended.
+                        missing_final_newline: false,
                     });
                 }
             }
@@ -296,6 +312,7 @@ impl IniParser<'_> {
             file_size_bytes: bytes_processed,
             last_byte_in_section: last_in_section,
             value_range: last_value_candidate,
+            missing_final_newline,
         })
     }
 
@@ -318,6 +335,7 @@ impl IniParser<'_> {
         let mut next_line = String::new();
         let mut last_value_candidate = None;
         let mut bytes_processed = 0;
+        let mut missing_final_newline = false;
         if in_section {
             last_in_section = Some(bytes_processed);
         }
@@ -344,6 +362,7 @@ impl IniParser<'_> {
                 }
             }
 
+            missing_final_newline = !line.ends_with('\n');
             if let Some(this_section) = try_section_from_line(&line) {
                 if let Some(section) = section {
                     in_section = section == this_section;
@@ -366,6 +385,8 @@ impl IniParser<'_> {
                         file_size_bytes: bytes_processed,
                         last_byte_in_section: last_in_section,
                         value_range: last_value_candidate,
+                        // The value was found, so nothing is appended.
+                        missing_final_newline: false,
                     });
                 }
             }
@@ -378,6 +399,7 @@ impl IniParser<'_> {
             file_size_bytes: bytes_processed,
             last_byte_in_section: last_in_section,
             value_range: last_value_candidate,
+            missing_final_newline,
         })
     }
 }
@@ -566,6 +588,46 @@ mod tests {
             email=bill@example.com
         "},
         description="",
+    }
+
+    write_value_eq! {
+        test_name=write_new_value_existing_section_no_final_newline,
+        input="[contact]\nname=bill",
+        section=Some("contact"),
+        key="email",
+        value="bill@example.com",
+        expected="[contact]\nname=bill\nemail=bill@example.com\n",
+        description="expected the new key on its own line when the file doesn't end in a line break",
+    }
+
+    write_value_eq! {
+        test_name=write_value_section_add_no_final_newline,
+        input="[contact]\nname=bill",
+        section=Some("stats"),
+        key="performance",
+        value="100",
+        expected="[contact]\nname=bill\n[stats]\nperformance=100\n",
+        description="expected the new section on its own line when the file doesn't end in a line break",
+    }
+
+    write_value_eq! {
+        test_name=write_value_no_section_add_no_final_newline,
+        input="name=bill",
+        section=None,
+        key="email",
+        value="bill@example.com",
+        expected="name=bill\nemail=bill@example.com\n",
+        description="expected the new global key on its own line when the file doesn't end in a line break",
+    }
+
+    write_value_eq! {
+        test_name=write_new_value_earlier_section_no_final_newline,
+        input="[contact]\nname=bill\n[stats]\nperformance=100",
+        section=Some("contact"),
+        key="email",
+        value="bill@example.com",
+        expected="[contact]\nname=bill\nemail=bill@example.com\n[stats]\nperformance=100",
+        description="expected no extra line break when the key goes in a section that isn't last",
     }
 
     write_value_eq! {

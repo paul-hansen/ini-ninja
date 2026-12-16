@@ -65,10 +65,7 @@ impl IniParser<'_> {
         let mut in_section = section.is_none();
         let mut value = None;
         let mut lines = BufRead::lines(buffer);
-        loop {
-            let Some(line) = lines.next() else {
-                break;
-            };
+        while let Some(line) = lines.next() {
             let mut line = line?;
             if self.line_continuation
                 && let Some(line2) = line.strip_suffix('\\')

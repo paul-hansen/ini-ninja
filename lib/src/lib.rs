@@ -160,6 +160,8 @@ struct ValueByteRangeResult {
     file_size_bytes: usize,
     last_byte_in_section: Option<usize>,
     value_range: Option<Range<usize>>,
+    /// The file's last line has no line break, so anything appended after it needs one first.
+    missing_final_newline: bool,
 }
 
 impl IniParser<'_> {
